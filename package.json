@@ -1,0 +1,28 @@
+{
+  "name": "traffic-king",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "교통정리 킹 — 신경망 운전자가 사는 교차로 아케이드 타이쿤",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "train": "tsx src/train/train.ts",
+    "train:quick": "tsx src/train/train.ts --pop 40 --gens 60 --secs 30"
+  },
+  "dependencies": {
+    "pixi.js": "^8.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^26.2.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  },
+  "allowScripts": {
+    "esbuild@0.28.1": true,
+    "esbuild@0.25.12": true
+  }
+}

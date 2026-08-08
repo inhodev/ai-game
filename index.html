@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no"
+    />
+    <meta name="theme-color" content="#2B2D42" />
+    <meta name="description" content="교통정리 킹 — 신호 하나로 도시의 흐름을 쥐락펴락. 운전자는 진짜 신경망 AI." />
+    <meta property="og:title" content="교통정리 킹 (TRAFFIC KING)" />
+    <meta property="og:description" content="유전 알고리즘으로 진화하는 신경망 운전자들의 교차로. 혼돈에서 질서로." />
+    <title>교통정리 킹 · TRAFFIC KING</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --navy: #2b2d42;
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #11131f;
+        touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
+        -webkit-user-select: none;
+        user-select: none;
+        overscroll-behavior: none;
+        font-family: -apple-system, BlinkMacSystemFont, 'Apple SD Gothic Neo', 'Pretendard',
+          'Noto Sans KR', 'Malgun Gothic', system-ui, sans-serif;
+      }
+      #app {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      canvas { display: block; touch-action: manipulation; }
+      #boot {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        align-items: center;
+        justify-content: center;
+        color: #ffd740;
+        background: #11131f;
+        z-index: 10;
+        transition: opacity 0.35s ease;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      #boot .t { font-size: 28px; }
+      #boot .s { font-size: 14px; color: #8b90a8; font-weight: 600; }
+      #boot.gone { opacity: 0; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="boot">
+      <div class="t">🚦 교통정리 킹</div>
+      <div class="s">신경망 운전자 배치 중…</div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

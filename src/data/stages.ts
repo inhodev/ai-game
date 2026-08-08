@@ -1,0 +1,165 @@
+/**
+ * 무대(스테이지) 정의.
+ * 본선(48h)에서 현장 주제에 맞춰 무대를 재조합할 수 있도록 전부 데이터로 뺐다.
+ */
+import type { Dir, IntersectionSpec, Turn } from '../sim/lane';
+import { turnsNoLeft, turnsThree } from '../sim/lane';
+import type { PhaseDef } from '../sim/signals';
+
+export interface StageTheme {
+  ground: number;
+  groundAlt: number;
+  asphalt: number;
+  asphaltDark: number;
+  line: number;
+  sidewalk: number;
+  prop: number[];
+  /**
+   * 지면에 깔 타일 에셋 이름. null 이면 단색.
+   * 무대마다 지면이 다르므로(잔디 동네 / 포장 도시 / 어두운 시뮬레이터)
+   * 있는 타일을 전부 깔면 도시가 잔디밭이 된다 — 반드시 무대별로 고른다.
+   */
+  groundTile: string | null;
+  /** 소품 스프라이트 틴트 (몽타주처럼 어두운 무대용). 없으면 원색 그대로 */
+  propTint?: number;
+}
+
+export interface StageDef {
+  id: number;
+  emoji: string;
+  name: string;
+  subtitle: string;
+  intersection: IntersectionSpec;
+  phases: PhaseDef[];
+  /** 방향당 기본 스폰 레이트 (대/초) */
+  baseRate: number;
+  dirWeights: Record<Dir, number>;
+  turnWeights: Record<Turn, number>;
+  /** 클리어 목표 금액 */
+  goal: number;
+  /** 잠금 티저 무대 */
+  locked: boolean;
+  teaserAsset?: string;
+  theme: StageTheme;
+  /** 이 무대에서 최소 보장되는 차종 해금 레벨 */
+  minUnlock: number;
+}
+
+const ALL_TURNS: Turn[] = ['left', 'straight', 'right'];
+
+export const STAGES: StageDef[] = [
+  {
+    id: 1,
+    emoji: '🏘️',
+    name: '동네 사거리',
+    subtitle: '편도 1차선 십자로',
+    intersection: {
+      lanesIn: 1,
+      laneWidth: 3.6,
+      approachLength: 34,
+      exitLength: 12,
+      stopSetback: 3.5,
+      turnsForLane: () => turnsNoLeft(),
+    },
+    phases: [
+      { name: '남북 통행', dirs: ['N', 'S'], turns: ALL_TURNS },
+      { name: '동서 통행', dirs: ['E', 'W'], turns: ALL_TURNS },
+    ],
+    // A5: 첫 화면부터 차가 북적여야 한다 (기존 0.34 → +30%).
+    // 더 올리면(0.48) 밀도에 민감한 GEN20 티어의 사고율이 GEN3 대비 25%밖에
+    // 안 줄어 D3 사다리(절반 이하)가 깨진다 — 실측으로 0.44 가 상한이었다.
+    baseRate: 0.44,
+    dirWeights: { N: 1, S: 1, E: 0.9, W: 0.9 },
+    turnWeights: { straight: 0.7, right: 0.3, left: 0 },
+    goal: 50_000,
+    locked: false,
+    minUnlock: 0,
+    theme: {
+      ground: 0x7ed957,
+      groundAlt: 0x6dc94a,
+      asphalt: 0x4a4e58,
+      asphaltDark: 0x3d414a,
+      line: 0xf2f4f8,
+      sidewalk: 0xc9cdd6,
+      prop: [0xff9e45, 0x4dd0e1, 0xffd740, 0x81c784],
+      groundTile: 'tile_grass',
+    },
+  },
+  {
+    id: 2,
+    emoji: '🏙️',
+    name: '강남 8차선',
+    subtitle: '편도 3차선 · 좌회전 전용',
+    intersection: {
+      lanesIn: 3,
+      laneWidth: 3.4,
+      approachLength: 32,
+      exitLength: 12,
+      turnsForLane: (i) => turnsThree(i),
+    },
+    phases: [
+      { name: '남북 직진', dirs: ['N', 'S'], turns: ['straight', 'right'] },
+      { name: '남북 좌회전', dirs: ['N', 'S'], turns: ['left'] },
+      { name: '동서 직진', dirs: ['E', 'W'], turns: ['straight', 'right'] },
+      { name: '동서 좌회전', dirs: ['E', 'W'], turns: ['left'] },
+    ],
+    baseRate: 0.62,
+    dirWeights: { N: 1, S: 1, E: 1, W: 1 },
+    turnWeights: { straight: 0.58, right: 0.24, left: 0.18 },
+    goal: 1_000_000,
+    locked: false,
+    minUnlock: 2,
+    theme: {
+      ground: 0x9aa4b2,
+      groundAlt: 0x8b95a4,
+      asphalt: 0x41454e,
+      asphaltDark: 0x33363d,
+      line: 0xf8fafc,
+      sidewalk: 0xb9c0cc,
+      prop: [0x546e7a, 0x78909c, 0x455a64, 0x90a4ae],
+      groundTile: 'tile_sidewalk',
+    },
+  },
+  {
+    id: 3,
+    emoji: '✈️',
+    name: '공항 진입로',
+    subtitle: '도로 위를 활주로가 가로지른다',
+    intersection: {
+      lanesIn: 2,
+      laneWidth: 3.4,
+      approachLength: 32,
+      exitLength: 12,
+      turnsForLane: (i) => (i === 0 ? ['left', 'straight'] : ['straight', 'right']),
+    },
+    phases: [
+      { name: '남북', dirs: ['N', 'S'], turns: ALL_TURNS },
+      { name: '동서', dirs: ['E', 'W'], turns: ALL_TURNS },
+    ],
+    baseRate: 0.7,
+    dirWeights: { N: 1, S: 1, E: 1, W: 1 },
+    turnWeights: { straight: 0.6, right: 0.24, left: 0.16 },
+    goal: 20_000_000,
+    locked: true,
+    teaserAsset: 'teaser_airport',
+    minUnlock: 4,
+    theme: {
+      ground: 0x36405a,
+      groundAlt: 0x2e3750,
+      asphalt: 0x2b2f38,
+      asphaltDark: 0x22252c,
+      line: 0xffd740,
+      sidewalk: 0x4a5570,
+      prop: [0x3f5170, 0x2f3d57, 0x506a8f, 0x24304a],
+      groundTile: null,
+      propTint: 0x5b7bb0,
+    },
+  },
+];
+
+export function stageById(id: number): StageDef {
+  return STAGES.find((s) => s.id === id) ?? STAGES[0];
+}
+
+/** 훈련은 항상 스테이지 1 기하로 한다 (결정론 + 가장 빡센 좁은 교차로) */
+export const TRAIN_STAGE = STAGES[0];
