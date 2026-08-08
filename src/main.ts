@@ -134,6 +134,7 @@ class Game {
           return Math.round(this.eco.money);
         },
         buy: (id: string) => this.game?.debugBuy(id),
+        harvest: () => this.game?.debugHarvest() ?? 0,
         tap: () => this.game?.world.tapSignal() ?? false,
         reset: () => this.doReset(),
         stage: (id: number) => {

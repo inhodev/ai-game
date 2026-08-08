@@ -42,6 +42,12 @@ export interface Lane {
   boxS: number;
   /** 교차로 박스를 빠져나가는 호길이 */
   exitS: number;
+  /**
+   * 같은 대기열의 형제 차선과 사실상 같은 경로를 달리는 구간의 끝 (호길이).
+   * 여기까지는 형제 차선 차량도 "앞차"로 본다.
+   * 십자로에서는 박스 직후지만, 로터리에서는 링을 도는 내내 겹친다.
+   */
+  siblingS: number;
 }
 
 export interface ConflictSpan {
@@ -100,6 +106,13 @@ export interface IntersectionSpec {
   /** 출구 길이 (m) */
   exitLength: number;
   /**
+   * 존재하는 도로 팔 (기본 4방향).
+   * ['E','S','W'] 로 주면 북쪽 도로가 없는 **T자 삼거리**가 된다.
+   */
+  arms?: Dir[];
+  /** 회전교차로(로터리) 설정. 있으면 십자 대신 원형 무대를 만든다 */
+  roundabout?: RoundaboutSpec;
+  /**
    * 정지선을 교차로 박스 앞으로 얼마나 물릴 것인가 (m).
    * 0 이면 정지선에 선 차의 앞범퍼가 교차 차선을 반쯤 물고 서게 된다
    * (= 좌회전 대기차와 물리적으로 겹쳐서 "AI 잘못이 아닌" 사고가 난다).
@@ -132,7 +145,29 @@ export function turnsThree(index: number): Turn[] {
   return ['straight', 'right'];
 }
 
+export interface RoundaboutSpec {
+  /** 링 중심선 반지름 (m) */
+  radius: number;
+}
+
 const DIRS: Dir[] = ['N', 'E', 'S', 'W'];
+
+/** 폴리라인 모서리를 깎아 부드럽게 (Chaikin) */
+function chaikin(pts: Pt[], iterations: number): Pt[] {
+  let out = pts;
+  for (let it = 0; it < iterations; it++) {
+    const next: Pt[] = [out[0]];
+    for (let i = 0; i < out.length - 1; i++) {
+      const a = out[i];
+      const b = out[i + 1];
+      next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
+      next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+    }
+    next.push(out[out.length - 1]);
+    out = next;
+  }
+  return out;
+}
 
 function add(a: Pt, b: Pt): Pt {
   return { x: a.x + b.x, y: a.y + b.y };
@@ -164,6 +199,8 @@ function push(pts: Pt[], p: Pt): void {
 
 export interface Intersection {
   lanes: Lane[];
+  /** 로터리라면 링 중심선 반지름 (m). 아니면 0 */
+  ringRadius: number;
   /** 교차로 박스 half-size (m) */
   halfW: number;
   spec: IntersectionSpec;
@@ -182,13 +219,16 @@ export interface Intersection {
  * 제어점 P1 은 두 직선의 교점이므로 항상 접선이 맞아떨어진다.
  */
 export function buildIntersection(spec: IntersectionSpec): Intersection {
+  if (spec.roundabout) return buildRoundabout(spec, spec.roundabout);
+
   const { lanesIn: n, laneWidth: w, approachLength, exitLength } = spec;
   const setback = spec.stopSetback ?? 3;
   const halfW = n * w;
+  const arms = spec.arms ?? DIRS;
   const lanes: Lane[] = [];
   let id = 0;
 
-  for (const from of DIRS) {
+  for (const from of arms) {
     const d = TRAVEL[from];
     const r = right(d);
     for (let i = 0; i < n; i++) {
@@ -198,6 +238,8 @@ export function buildIntersection(spec: IntersectionSpec): Intersection {
 
       for (const turn of spec.turnsForLane(i, n)) {
         const d2 = turnedVec(d, turn);
+        // 없는 도로로는 나갈 수 없다 (T자 삼거리)
+        if (!arms.includes(dirOfTravel(d2))) continue;
         const r2 = right(d2);
         const j = turn === 'left' ? 0 : turn === 'right' ? n - 1 : i;
         const offOut = (j + 0.5) * w;
@@ -241,6 +283,7 @@ export function buildIntersection(spec: IntersectionSpec): Intersection {
           stopS,
           boxS,
           exitS,
+          siblingS: 0,
         });
       }
     }
@@ -257,9 +300,11 @@ export function buildIntersection(spec: IntersectionSpec): Intersection {
   for (const l of lanes) byDir[l.dir].push(l);
 
   const conflicts = computeConflicts(lanes, halfW);
+  computeSiblingSpans(lanes, groups);
 
   return {
     lanes,
+    ringRadius: 0,
     halfW,
     spec,
     extent: halfW + approachLength,
@@ -267,6 +312,27 @@ export function buildIntersection(spec: IntersectionSpec): Intersection {
     groups,
     byDir,
   };
+}
+
+/**
+ * 형제 차선과 경로가 실질적으로 겹치는 구간을 잰다.
+ * 겹치는 동안에는 서로를 앞차로 인식해야 추돌하지 않는다.
+ */
+function computeSiblingSpans(lanes: Lane[], groups: Map<string, number[]>): void {
+  const byId = new Map(lanes.map((l) => [l.id, l]));
+  for (const l of lanes) {
+    const sibs = (groups.get(l.approachKey) ?? []).filter((id) => id !== l.id);
+    let span = l.boxS + 6; // 십자로 기본값 — 박스를 막 지난 구간까지
+    for (const sid of sibs) {
+      const o = byId.get(sid);
+      if (!o) continue;
+      let s = l.boxS;
+      const limit = Math.min(l.length, o.length);
+      while (s < limit && dist(poseAt(l, s), poseAt(o, s)) < 2.2) s += 0.5;
+      if (s > span) span = s;
+    }
+    l.siblingS = Math.min(span, l.length);
+  }
 }
 
 /**
@@ -319,6 +385,150 @@ function computeConflicts(lanes: Lane[], halfW: number): ConflictSpan[][] {
     }
   }
   return out;
+}
+
+/**
+ * 회전교차로(로터리).
+ *
+ * 신호가 없다. 오직 "링 안 차량이 우선"이라는 양보 판단 하나로 굴러가므로
+ * 운전자 지능이 사고율을 그대로 결정한다 — 운전학원 업그레이드 가치가 극대화되는 무대.
+ *
+ * 차선 = 진입 직선 → 링 원호(반시계) → 진출 직선. 우측통행이라 반시계로 돈다.
+ * 이음매의 꺾임은 Chaikin 으로 깎아 부드럽게 만든다.
+ */
+function buildRoundabout(spec: IntersectionSpec, ring: RoundaboutSpec): Intersection {
+  const { laneWidth: w, approachLength, exitLength } = spec;
+  const setback = spec.stopSetback ?? 3;
+  const R = ring.radius;
+  const arms = spec.arms ?? DIRS;
+  const lanes: Lane[] = [];
+  let id = 0;
+
+  /** 각 팔의 링 접속 각도 (월드 기준, 라디안) */
+  const armAngle: Record<Dir, number> = {
+    E: 0,
+    N: Math.PI / 2,
+    W: Math.PI,
+    S: -Math.PI / 2,
+  };
+  const onRing = (a: number): Pt => ({ x: Math.cos(a) * R, y: Math.sin(a) * R });
+
+  for (const from of arms) {
+    const d = TRAVEL[from];
+    const r = right(d);
+    // 진입 팔은 from 쪽 바깥에서 링으로 들어온다
+    const entryAngle = armAngle[from];
+    const entryOuter = add(scale(d, -(R + approachLength)), scale(r, w * 0.5));
+    const entryJoin = onRing(entryAngle);
+
+    for (const to of arms) {
+      if (to === from) continue; // 유턴 없음
+      const exitAngle = armAngle[to];
+      // 반시계로 돌아 목적지 각까지 (항상 양수 방향)
+      let sweep = exitAngle - entryAngle;
+      while (sweep <= 0.01) sweep += Math.PI * 2;
+
+      const d2 = TRAVEL[to];
+      const r2 = right(d2);
+      // to 방향 팔로 나가려면 그 팔의 진행 방향은 바깥쪽 (-d2)
+      const outDir = { x: -d2.x, y: -d2.y };
+      const outRight = { x: -r2.x, y: -r2.y };
+      const exitJoin = onRing(exitAngle);
+      const exitOuter = add(scale(outDir, R + exitLength), scale(outRight, w * 0.5));
+
+      const coarse: Pt[] = [];
+      push(coarse, entryOuter);
+      push(coarse, add(scale(d, -(R + 3)), scale(r, w * 0.5)));
+      push(coarse, entryJoin);
+      const steps = Math.max(3, Math.round((sweep / (Math.PI / 2)) * 5));
+      for (let k = 1; k <= steps; k++) push(coarse, onRing(entryAngle + (sweep * k) / steps));
+      push(coarse, exitJoin);
+      push(coarse, add(scale(outDir, R + 3), scale(outRight, w * 0.5)));
+      push(coarse, exitOuter);
+
+      const pts = chaikin(coarse, 3);
+      const cum = [0];
+      for (let k = 1; k < pts.length; k++) cum.push(cum[k - 1] + dist(pts[k - 1], pts[k]));
+      const length = cum[cum.length - 1];
+
+      // 링 진입/이탈 지점을 호길이로 환산
+      const boxS = arcLengthNearest(pts, cum, entryJoin);
+      const exitS = arcLengthNearest(pts, cum, exitJoin);
+
+      lanes.push({
+        id: id++,
+        dir: from,
+        turn: turnBetween(from, to),
+        laneIndex: 0,
+        approachKey: `${from}:0`,
+        exitDir: to,
+        pts,
+        cum,
+        length,
+        stopS: Math.max(1, boxS - setback),
+        boxS,
+        exitS: Math.max(boxS + 1, exitS),
+        siblingS: 0,
+      });
+    }
+  }
+
+  const groups = new Map<string, number[]>();
+  for (const l of lanes) {
+    const arr = groups.get(l.approachKey);
+    if (arr) arr.push(l.id);
+    else groups.set(l.approachKey, [l.id]);
+  }
+  const byDir = { N: [], E: [], S: [], W: [] } as Record<Dir, Lane[]>;
+  for (const l of lanes) byDir[l.dir].push(l);
+
+  const conflicts = computeConflicts(lanes, R + w);
+  computeSiblingSpans(lanes, groups);
+
+  /* 진입 양보 지점을 양보선까지 당긴다.
+   *
+   * 신호가 없으므로 정지선 로직이 걸리지 않고, 양보 판단은 오직 conflict zone 이 한다.
+   * 그런데 zone 은 "경로가 3m 안으로 접근하는 지점"에서 시작하므로, 그대로 두면
+   * 대기 중인 차가 링 차선을 물고 선 채로 기다린다 → 순환 차량이 그대로 들이받는다.
+   * 링 접점 근처의 zone 만 양보선까지 당겨서, 링 바깥에서 기다리게 만든다. */
+  for (const l of lanes) {
+    for (const z of conflicts[l.id]) {
+      if (z.myS1 < l.boxS + 6) z.myS1 = Math.min(z.myS1, l.stopS);
+    }
+  }
+
+  return {
+    lanes,
+    ringRadius: R,
+    halfW: R + w,
+    spec,
+    extent: R + approachLength,
+    conflicts,
+    groups,
+    byDir,
+  };
+}
+
+/** 폴리라인에서 목표점에 가장 가까운 지점의 호길이 */
+function arcLengthNearest(pts: Pt[], cum: number[], target: Pt): number {
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const d = dist(pts[i], target);
+    if (d < bestD) {
+      bestD = d;
+      best = cum[i];
+    }
+  }
+  return best;
+}
+
+/** 로터리에서 from → to 가 좌/직/우 중 무엇인지 (신호 페이즈용이 아니라 표시용) */
+function turnBetween(from: Dir, to: Dir): Turn {
+  const d = TRAVEL[from];
+  if (dirOfTravel(rotLeft(d)) === to) return 'left';
+  if (dirOfTravel(rotRight(d)) === to) return 'right';
+  return 'straight';
 }
 
 /** 호길이 s 에서의 위치·헤딩 */

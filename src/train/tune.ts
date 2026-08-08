@@ -10,7 +10,7 @@ import { STAGES } from '../data/stages';
 import { World } from '../sim/world';
 import { TIERS } from '../sim/driver';
 import { genomeFromCheckpoint } from '../sim/brain';
-import { BASE_TOLL, BASE_TOW_FEE } from '../game/economy';
+import { BASE_TOLL, SALVAGE_BASE } from '../game/economy';
 
 const CK = resolve(dirname(fileURLToPath(import.meta.url)), '../data/checkpoints');
 const SEEDS = [424242, 777, 31337, 90210, 5150, 1234];
@@ -28,13 +28,9 @@ for (const tier of TIERS) {
   for (const seed of SEEDS) {
     const w = new World({
       stage: STAGES[0], seed, tier, genomes: [g],
-      spawnMult: 1, unlockLevel: 0, autoLevel: 0, towTime: 8, maxCars: 40,
+      spawnMult: 1, unlockLevel: 0, signalIQ: 0, towTime: 8, maxCars: 40,
     });
-    // 수동 신호를 사람처럼: 8초마다 탭
-    let t = 0;
     for (let i = 0; i < SECONDS * 60; i++) {
-      t += 1 / 60;
-      if (t >= 8) { w.tapSignal(); t = 0; }
       w.tick(1 / 60);
       w.events.length = 0;
       if (i % 60 === 0) {
@@ -46,7 +42,8 @@ for (const tier of TIERS) {
   const n = SEEDS.length;
   const passed = P / n, crashes = C / n, near = N / n;
   const rate = passed > 0 ? crashes / passed : 9;
-  const income = passed * BASE_TOLL + near * BASE_TOLL * 2 - crashes * BASE_TOW_FEE;
+  // R2: 사고는 이제 지출이 아니라 수확이다 (차 2대 × 자동견인 50% 기준의 보수적 추정)
+  const income = passed * BASE_TOLL + near * BASE_TOLL * 2 + crashes * SALVAGE_BASE;
   // 둘 다 사실상 0이면(12분 시뮬에 사고 1건 수준) 비율 비교는 의미가 없다
   const bothZero = rate < 0.01 && prevRate < 0.01;
   const flag = bothZero || rate <= prevRate * 0.6 ? '✅' : rate < prevRate ? '△' : '❌';

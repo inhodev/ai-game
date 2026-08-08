@@ -19,6 +19,23 @@ import { PROP25_BY_NAME, PROPS25, prop25Height, type Prop25Def } from './props25
 
 const DIRS: Dir[] = ['N', 'E', 'S', 'W'];
 
+/**
+ * 이 팔(arm)이 차지하는 사각형. 반폭 half 로 준다.
+ * T자 삼거리처럼 없는 팔은 아예 그리지 않아야 도로가 끊긴 것으로 읽힌다.
+ */
+function armRect(dir: Dir, half: number, far: number): [number, number, number, number] {
+  switch (dir) {
+    case 'N':
+      return [-half, half, half * 2, far - half];
+    case 'S':
+      return [-half, -far, half * 2, far - half];
+    case 'E':
+      return [half, -half, far - half, half * 2];
+    default:
+      return [-far, -half, far - half, half * 2];
+  }
+}
+
 export class WorldView extends Container {
   private ground = new Container();
   private roadGfx = new Graphics();
@@ -124,6 +141,11 @@ export class WorldView extends Container {
   /** 도로 양옆 인도 폭 (m) */
   private readonly sidewalkW = 3.2;
 
+  /** 실제로 존재하는 도로 팔 (T자면 3개) */
+  private get arms(): Dir[] {
+    return this.stage.intersection.arms ?? DIRS;
+  }
+
   private drawRoad(): void {
     const { theme, intersection: spec } = this.stage;
     const g = this.roadGfx;
@@ -132,54 +154,60 @@ export class WorldView extends Container {
     const w = spec.laneWidth;
     const n = spec.lanesIn;
 
-    // 인도 — 도로보다 한 겹 큰 십자를 먼저 깔면 자연히 양옆 보도가 남는다
+    const arms = this.arms;
     const sw = hw + this.sidewalkW;
-    g.rect(-sw, -far, sw * 2, far * 2).fill(theme.sidewalk);
-    g.rect(-far, -sw, far * 2, sw * 2).fill(theme.sidewalk);
-    // 모서리 라운딩 (사거리 코너의 둥근 보도)
+
+    // 인도 — 도로보다 한 겹 큰 형태를 먼저 깔면 자연히 양옆 보도가 남는다
+    for (const dir of arms) {
+      const [x, y, w2, h2] = armRect(dir, sw, far);
+      g.rect(x, WorldView.wy(y + h2), w2, h2).fill(theme.sidewalk);
+    }
+    g.rect(-sw, -sw, sw * 2, sw * 2).fill(theme.sidewalk);
     for (const sx of [-1, 1]) {
       for (const sy of [-1, 1]) {
         g.circle(sx * sw, sy * sw, this.sidewalkW).fill(theme.sidewalk);
       }
     }
 
-    // 아스팔트 십자
-    g.rect(-hw, -far, hw * 2, far * 2).fill(theme.asphalt);
-    g.rect(-far, -hw, far * 2, hw * 2).fill(theme.asphalt);
+    // 아스팔트
+    for (const dir of arms) {
+      const [x, y, w2, h2] = armRect(dir, hw, far);
+      g.rect(x, WorldView.wy(y + h2), w2, h2).fill(theme.asphalt);
+    }
     // 교차로 박스는 살짝 어둡게 (여기가 "위험 구역"이라는 신호)
     g.rect(-hw, -hw, hw * 2, hw * 2).fill(theme.asphaltDark);
 
     const line = { color: theme.line, alpha: 0.9 };
 
-    // 중앙선 (황색 2줄) — 박스 바깥만
-    for (const off of [-0.18, 0.18]) {
-      g.moveTo(off, WorldView.wy(hw)).lineTo(off, WorldView.wy(far));
-      g.moveTo(off, WorldView.wy(-hw)).lineTo(off, WorldView.wy(-far));
-      g.moveTo(hw, WorldView.wy(off)).lineTo(far, WorldView.wy(off));
-      g.moveTo(-hw, WorldView.wy(off)).lineTo(-far, WorldView.wy(off));
-    }
-    g.stroke({ width: 0.22, color: 0xffd740, alpha: 0.95 });
-
-    // 차선 구분선 (점선) — 편도 2차선 이상일 때만
-    for (let k = 1; k < n; k++) {
-      const o = k * w;
-      for (const sgn of [-1, 1]) {
-        this.dashed(g, { x: sgn * o, y: hw }, { x: sgn * o, y: far });
-        this.dashed(g, { x: sgn * o, y: -hw }, { x: sgn * o, y: -far });
-        this.dashed(g, { x: hw, y: sgn * o }, { x: far, y: sgn * o });
-        this.dashed(g, { x: -hw, y: sgn * o }, { x: -far, y: sgn * o });
+    // 팔마다 중앙선·차선선·가장자리를 긋는다 (없는 팔은 건너뛴다)
+    for (const dir of arms) {
+      const d = TRAVEL[dir];
+      const r = { x: d.y, y: -d.x };
+      const at = (along: number, side: number) => ({
+        x: -d.x * along + r.x * side,
+        y: -d.y * along + r.y * side,
+      });
+      for (const off of [-0.18, 0.18]) {
+        const a = at(hw, off);
+        const b = at(far, off);
+        g.moveTo(a.x, WorldView.wy(a.y)).lineTo(b.x, WorldView.wy(b.y));
       }
-    }
-    g.stroke({ width: 0.14, color: theme.line, alpha: 0.7 });
+      g.stroke({ width: 0.22, color: 0xffd740, alpha: 0.95 });
 
-    // 도로 가장자리
-    for (const sgn of [-1, 1]) {
-      g.moveTo(sgn * hw, WorldView.wy(hw)).lineTo(sgn * hw, WorldView.wy(far));
-      g.moveTo(sgn * hw, WorldView.wy(-hw)).lineTo(sgn * hw, WorldView.wy(-far));
-      g.moveTo(hw, WorldView.wy(sgn * hw)).lineTo(far, WorldView.wy(sgn * hw));
-      g.moveTo(-hw, WorldView.wy(sgn * hw)).lineTo(-far, WorldView.wy(sgn * hw));
+      for (let k = 1; k < n; k++) {
+        for (const sgn of [-1, 1]) {
+          this.dashed(g, at(hw, sgn * k * w), at(far, sgn * k * w));
+        }
+      }
+      g.stroke({ width: 0.14, color: theme.line, alpha: 0.7 });
+
+      for (const sgn of [-1, 1]) {
+        const a = at(hw, sgn * hw);
+        const b = at(far, sgn * hw);
+        g.moveTo(a.x, WorldView.wy(a.y)).lineTo(b.x, WorldView.wy(b.y));
+      }
+      g.stroke({ width: 0.16, ...line });
     }
-    g.stroke({ width: 0.16, ...line });
 
     /* A2-2 연석(curb) 셰이딩 — 인도가 도로보다 "올라와" 보이게.
      * 위쪽 가장자리는 빛을 받아 밝고, 아래쪽 가장자리는 그림자로 어둡다.
@@ -207,7 +235,7 @@ export class WorldView extends Container {
     g.stroke({ width: 0.16, color: 0xffffff, alpha: 0.14 });
 
     // 정지선 (진입 차선 쪽에만 — 반대편 차선에는 긋지 않는다)
-    for (const dir of DIRS) {
+    for (const dir of arms) {
       const d = TRAVEL[dir];
       const r = { x: d.y, y: -d.x };
       const lane0 = this.it.byDir[dir][0];
@@ -220,7 +248,7 @@ export class WorldView extends Container {
     }
 
     // 횡단보도 (정지선과 교차로 박스 사이)
-    for (const dir of DIRS) {
+    for (const dir of arms) {
       const d = TRAVEL[dir];
       const r = { x: d.y, y: -d.x };
       const lane0 = this.it.byDir[dir][0];
@@ -494,10 +522,11 @@ export class WorldView extends Container {
     g.clear();
     const hw = this.it.halfW;
 
-    for (const dir of DIRS) {
+    for (const dir of this.arms) {
       const d = TRAVEL[dir];
       const r = { x: d.y, y: -d.x };
       const lanes = this.it.byDir[dir];
+      if (!lanes.length) continue;
       const setback = lanes[0].boxS - lanes[0].stopS;
 
       const main = lanes.find((l) => l.turn !== 'left') ?? lanes[0];

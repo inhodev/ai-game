@@ -50,7 +50,7 @@ function episode(
     genomes: genome ? [genome] : [],
     spawnMult: 1.6,
     unlockLevel: 0,
-    autoLevel: 1,
+    signalIQ: 1,
     maxCars: 40,
   });
   const dt = 1 / 60;
@@ -101,8 +101,17 @@ function main(): void {
     episode(`gen${tier.gen} ${tier.name}`, g, 1, 60, tier, SEEDS);
   }
 
-  console.log('\n[스테이지 2] 폴백 주행 60초');
-  episode('규칙기반 폴백', null, 2);
+  for (const id of [1, 2, 3]) {
+    const st = STAGES.find((x) => x.id === id)!;
+    console.log(`\n[스테이지 ${id}] ${st.emoji} ${st.name} — 60초`);
+    episode('규칙기반 폴백', null, id, 60, CLEAN_TIER, SEEDS.slice(0, 3));
+    for (const tier of [TIERS[0], TIERS[4]]) {
+      const f = resolve(CK, `gen${String(tier.gen).padStart(3, '0')}.json`);
+      if (!existsSync(f)) continue;
+      const g = genomeFromCheckpoint(JSON.parse(readFileSync(f, 'utf8')));
+      episode(`gen${tier.gen} ${tier.name}`, g, id, 60, tier, SEEDS.slice(0, 3));
+    }
+  }
 }
 
 main();

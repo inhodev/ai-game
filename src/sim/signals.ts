@@ -14,12 +14,38 @@ export interface PhaseDef {
 export type Light = 'green' | 'yellow' | 'red';
 
 export const YELLOW_TIME = 1.0;
-/** 자동 Lv1 고정 주기 */
-export const AUTO_FIXED_PERIOD = 8.0;
-/** 자동 Lv2 최소 녹색 시간 */
+/** 최소 녹색 시간 */
 export const AUTO_MIN_GREEN = 4.0;
-/** 수동 조작 시에도 이 시간 안에는 다시 못 바꾼다 (연타 방지) */
-export const MANUAL_MIN_GREEN = 0.9;
+
+/**
+ * 신호기 지능(signalIQ) 레벨별 운영 파라미터 — 08 문서 R1.
+ * 신호는 게임 시작부터 자동이고, 플레이어는 만질 수 없다.
+ * 대신 신호기 자체가 성장 축이다: 고물 → AI 관제.
+ */
+export interface SignalSpec {
+  /** 녹색 유지 시간 (초) */
+  period: number;
+  /** 대기열을 보고 다음 페이즈를 고르는가 */
+  smart: boolean;
+  /** 페이즈 전환마다 "양쪽 다 초록" 오작동이 날 확률 */
+  glitchProb: number;
+  /** 오작동 지속 시간 (초) */
+  glitchTime: number;
+}
+
+export const SIGNAL_SPECS: SignalSpec[] = [
+  // Lv0 고물 — 사고 제조기. 초반 혼돈의 절반은 이 녀석 담당이다.
+  { period: 7.5, smart: false, glitchProb: 0.45, glitchTime: 0.7 },
+  { period: 7.5, smart: false, glitchProb: 0.08, glitchTime: 0.4 },
+  { period: 6.5, smart: true, glitchProb: 0.025, glitchTime: 0.35 },
+  { period: 5.5, smart: true, glitchProb: 0, glitchTime: 0 },
+  // Lv4 AI 관제
+  { period: 4.8, smart: true, glitchProb: 0, glitchTime: 0 },
+];
+
+export function signalSpec(level: number): SignalSpec {
+  return SIGNAL_SPECS[Math.max(0, Math.min(SIGNAL_SPECS.length - 1, level))];
+}
 
 export function laneInPhase(lane: Lane, phase: PhaseDef): boolean {
   return phase.dirs.includes(lane.dir) && phase.turns.includes(lane.turn);
@@ -42,6 +68,15 @@ export class Signals {
   timeInPhase = 0;
   /** 페이즈가 바뀔 때마다 증가 — 운전자 신호무시 주사위 재굴림 트리거 */
   epoch = 0;
+  /**
+   * 고물 신호기 오작동 — 남은 시간 동안 **모든 방향이 초록**이 된다.
+   * 0.5초짜리 사고 제조기. 연출(스파크)은 게임 레이어가 이 값을 보고 띄운다.
+   */
+  glitchTimer = 0;
+  /** 이번 오작동 연출을 아직 안 띄웠는가 */
+  glitchFresh = false;
+  /** 신호 없는 무대(로터리)에서는 항상 초록 */
+  noSignals = false;
 
   constructor(
     readonly phases: PhaseDef[],
@@ -53,6 +88,8 @@ export class Signals {
   }
 
   lightForLane(laneId: number): Light {
+    if (this.noSignals) return 'green';
+    if (this.glitchTimer > 0) return 'green'; // 오작동: 사방이 다 초록
     const green = (this.masks[laneId] & (1 << this.phase)) !== 0;
     if (!green) return 'red';
     return this.inYellow ? 'yellow' : 'green';
@@ -64,7 +101,7 @@ export class Signals {
     return l === 'green' ? 1 : l === 'yellow' ? 0.5 : 0;
   }
 
-  /** 다음 페이즈로 순환 요청. 성공하면 true */
+  /** 다음 페이즈로 순환 */
   advance(): boolean {
     return this.requestPhase((this.phase + 1) % this.phases.length);
   }
@@ -72,7 +109,6 @@ export class Signals {
   requestPhase(target: number): boolean {
     if (this.inYellow) return false;
     if (target === this.phase) return false;
-    if (this.timeInPhase < MANUAL_MIN_GREEN) return false;
     this.pendingPhase = target;
     this.yellowTimer = YELLOW_TIME;
     return true;
@@ -80,6 +116,7 @@ export class Signals {
 
   update(dt: number): void {
     this.timeInPhase += dt;
+    if (this.glitchTimer > 0) this.glitchTimer -= dt;
     if (this.inYellow) {
       this.yellowTimer -= dt;
       if (this.yellowTimer <= 0) {
@@ -93,28 +130,40 @@ export class Signals {
   }
 
   /**
-   * 자동 운영.
-   * level 1: 고정 주기 / level 2: 대기열 가중 (최소 녹색시간 보장)
+   * 자동 운영 (R1 — 신호는 항상 자동).
+   * @param level 신호기 지능 레벨
+   * @param rollGlitch 0..1 난수 공급 (월드의 시드 RNG). 결정론 유지용.
    */
-  auto(level: number, queueByPhase: number[]): void {
-    if (level <= 0 || this.inYellow) return;
-    if (level === 1) {
-      if (this.timeInPhase >= AUTO_FIXED_PERIOD) this.advance();
-      return;
-    }
-    if (this.timeInPhase < AUTO_MIN_GREEN) return;
-    let best = this.phase;
-    let bestScore = queueByPhase[this.phase] * 0.6; // 현 페이즈에 관성 부여
-    for (let p = 0; p < this.phases.length; p++) {
-      if (p === this.phase) continue;
-      // 오래 굶은 페이즈에 가산점
-      const score = queueByPhase[p];
-      if (score > bestScore) {
-        bestScore = score;
-        best = p;
+  auto(level: number, queueByPhase: number[], rollGlitch: () => number): void {
+    if (this.noSignals || this.inYellow) return;
+    const spec = signalSpec(level);
+
+    if (spec.smart && this.timeInPhase >= AUTO_MIN_GREEN) {
+      let best = this.phase;
+      let bestScore = queueByPhase[this.phase] * 0.6; // 현 페이즈에 관성
+      for (let p = 0; p < this.phases.length; p++) {
+        if (p === this.phase) continue;
+        if (queueByPhase[p] > bestScore) {
+          bestScore = queueByPhase[p];
+          best = p;
+        }
+      }
+      if (best !== this.phase) {
+        this.startPhaseChange(best, spec, rollGlitch);
+        return;
       }
     }
-    if (best !== this.phase) this.requestPhase(best);
-    else if (this.timeInPhase >= AUTO_FIXED_PERIOD * 1.6) this.advance();
+    if (this.timeInPhase >= spec.period) {
+      this.startPhaseChange((this.phase + 1) % this.phases.length, spec, rollGlitch);
+    }
+  }
+
+  private startPhaseChange(target: number, spec: SignalSpec, roll: () => number): void {
+    // 고물 신호기는 전환 순간에 가끔 사방을 다 초록으로 만든다
+    if (spec.glitchProb > 0 && roll() < spec.glitchProb) {
+      this.glitchTimer = spec.glitchTime;
+      this.glitchFresh = true;
+    }
+    this.requestPhase(target);
   }
 }

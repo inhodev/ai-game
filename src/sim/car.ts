@@ -182,6 +182,8 @@ export interface Car {
   towTimer: number;
   /** 사고 시 시각 연출용 랜덤 회전 (rad) */
   crashSpin: number;
+  /** 이 차가 휘말린 사고의 연쇄 규모 (견인 수익 배율 근거) */
+  crashChain: number;
   /** 통과 처리 완료 (경로 끝 도달) */
   done: boolean;
   /** 이번 통행 중 니어미스를 겪었는가 (통행료 ×3 · 재미설계 A1) */
@@ -229,6 +231,7 @@ export function makeCar(
     crashed: false,
     towTimer: 0,
     crashSpin: 0,
+    crashChain: 0,
     done: false,
     nearMissed: false,
     nearMissCooldown: 0,

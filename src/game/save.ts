@@ -62,9 +62,13 @@ export function loadSave(): SaveData {
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<SaveData>;
     const levels = defaultLevels();
+    // v2 개편으로 이름이 바뀐 축은 옛 세이브에서 옮겨 받는다
+    // (신호 자동화 → 신호기 지능, 견인 업그레이드 → 견인차)
+    const legacy = (parsed.levels ?? {}) as Record<string, unknown>;
+    const RENAMED: Record<string, string> = { signalIQ: 'autoSignal', towTruck: 'tow' };
     for (const u of UPGRADES) {
-      const v = parsed.levels?.[u.id];
-      levels[u.id] = Math.max(0, Math.min(u.maxLevel, Math.floor(num(v, 0))));
+      const raw = legacy[u.id] ?? legacy[RENAMED[u.id] ?? ''];
+      levels[u.id] = Math.max(0, Math.min(u.maxLevel, Math.floor(num(raw, 0))));
     }
     return {
       version: 1,

@@ -104,7 +104,7 @@ export class MontageScene extends Container {
       spawnMult: 2.2,
       unlockLevel: 0,
       towTime: 3.5,
-      autoLevel: 1,
+      signalIQ: 1,
       maxCars: 34,
     });
 

@@ -61,12 +61,12 @@ export class UpgradeBar extends Container {
       }
 
       const name = label(def.name, 29, UI.text, '900');
-      name.x = 92;
+      name.x = 94;
       name.y = 18;
       btn.content.addChild(name);
 
       const lv = label('Lv.0', 25, UI.gold, '800');
-      lv.x = 92;
+      lv.x = 94;
       lv.y = 54;
       btn.content.addChild(lv);
 
@@ -75,9 +75,9 @@ export class UpgradeBar extends Container {
       effect.y = 96;
       btn.content.addChild(effect);
 
-      const price = label('', 32, UI.green, '900');
+      const price = label('', 34, UI.green, '900');
       price.x = 22;
-      price.y = 132;
+      price.y = 130;
       btn.content.addChild(price);
 
       this.addChild(btn);

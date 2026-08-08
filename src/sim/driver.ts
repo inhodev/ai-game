@@ -8,7 +8,7 @@
  */
 import type { Car } from './car';
 import { MAX_ACCEL, MAX_BRAKE } from './car';
-import type { ConflictSpan, Lane } from './lane';
+import { poseAt, type ConflictSpan, type Lane } from './lane';
 import { forward, type Genome } from './brain';
 import type { RNG } from '../core/rng';
 
@@ -119,6 +119,9 @@ export const REF_VMAX = 14;
 
 export interface SenseContext {
   lanes: Lane[];
+  /** 로터리라면 링 반지름(m), 아니면 0 — 링 위 합류 추종에 쓴다 */
+  ringRadius: number;
+  cars: Car[];
   conflicts: ConflictSpan[][];
   carsByLane: Car[][];
   groupLanes: Map<string, number[]>;
@@ -129,8 +132,20 @@ export interface SenseContext {
 const inputBuf = new Float64Array(7);
 const outBuf = new Float64Array(2);
 
-/** 같은 대기열/차선에서 바로 앞차 찾기. 없으면 null */
-export function findLeader(ctx: SenseContext, car: Car): Car | null {
+export interface LeaderInfo {
+  car: Car;
+  /** 내 앞범퍼 ~ 앞차 뒷범퍼 사이 거리 (m). 링 위 합류는 각도로 잰다 */
+  gap: number;
+}
+
+/**
+ * 바로 앞차와 그 간격.
+ *
+ * 주의: 앞차는 같은 차선이 아닐 수 있다(로터리 합류). 그래서 간격은 반드시
+ * 이 함수가 함께 돌려준다 — 호출부가 s 차이로 다시 계산하면 다른 차선끼리는
+ * 완전히 엉뚱한 값(음수)이 나와 전원이 급정지한다.
+ */
+export function findLeaderInfo(ctx: SenseContext, car: Car): LeaderInfo | null {
   const lane = ctx.lanes[car.laneId];
   const myFront = car.s + car.spec.length / 2;
   let best: Car | null = null;
@@ -140,10 +155,10 @@ export function findLeader(ctx: SenseContext, car: Car): Car | null {
     for (let i = 0; i < list.length; i++) {
       const o = list[i];
       if (o === car || o.done) continue;
-      // 같은 대기열의 다른 차선 차는 정지선 근처까지만 "앞차"로 본다
-      // 같은 대기열의 다른 차선 차는 정지선을 막 지난 구간까지 "앞차"로 본다.
-      // (좌회전 대기차가 직진 대기열을 막고 서 있는 상황을 놓치면 그대로 추돌한다)
-      if (!sameLane && o.s > lane.stopS + SIBLING_LEAD_WINDOW) continue;
+      // 형제 차선 차량은 경로가 실질적으로 겹치는 구간까지만 "앞차"로 본다.
+      // (좌회전 대기차가 직진 대기열을 막고 서 있는 상황을 놓치면 그대로 추돌한다.
+      //  로터리에서는 이 구간이 링을 도는 내내 이어진다.)
+      if (!sameLane && o.s > lane.siblingS) continue;
       const gap = o.s - o.spec.length / 2 - myFront;
       if (gap < -0.5) continue; // 뒤에 있음(혹은 겹침 = 이미 사고)
       if (gap < bestGap) {
@@ -154,7 +169,7 @@ export function findLeader(ctx: SenseContext, car: Car): Car | null {
   };
 
   scan(ctx.carsByLane[car.laneId], true);
-  if (car.s < lane.stopS + SIBLING_LEAD_WINDOW) {
+  if (car.s < lane.siblingS) {
     const siblings = ctx.groupLanes.get(lane.approachKey);
     if (siblings) {
       for (const lid of siblings) {
@@ -163,7 +178,46 @@ export function findLeader(ctx: SenseContext, car: Car): Car | null {
       }
     }
   }
-  return best;
+
+  // 로터리: 링 위에서는 진입로가 달라도 같은 원을 돈다.
+  // 각도 기준으로 바로 앞차를 찾지 않으면 합류 지점마다 추돌한다.
+  if (ctx.ringRadius > 0 && car.s > lane.boxS - 4 && car.s < lane.exitS) {
+    const ringLead = findRingLeader(ctx, car);
+    if (ringLead && ringLead.gap < bestGap) return ringLead;
+  }
+  return best ? { car: best, gap: Math.max(0, bestGap) } : null;
+}
+
+/** 앞차만 필요할 때 */
+export function findLeader(ctx: SenseContext, car: Car): Car | null {
+  return findLeaderInfo(ctx, car)?.car ?? null;
+}
+
+/** 링 위 각도 순서로 바로 앞차 찾기 (반시계 진행) */
+function findRingLeader(ctx: SenseContext, car: Car): { car: Car; gap: number } | null {
+  const R = ctx.ringRadius;
+  const mine = poseAt(ctx.lanes[car.laneId], car.s);
+  const myAngle = Math.atan2(mine.y, mine.x);
+  let best: Car | null = null;
+  let bestGap = Infinity;
+  for (const o of ctx.cars) {
+    if (o === car || o.done) continue;
+    const ol = ctx.lanes[o.laneId];
+    if (o.s <= ol.boxS || o.s >= ol.exitS) continue; // 링 위에 있는 차만
+    if (ol.approachKey === ctx.lanes[car.laneId].approachKey) continue; // 형제는 이미 처리됨
+    const p = poseAt(ol, o.s);
+    let da = Math.atan2(p.y, p.x) - myAngle;
+    while (da < 0) da += Math.PI * 2;
+    while (da > Math.PI * 2) da -= Math.PI * 2;
+    if (da > Math.PI) continue; // 반 바퀴 넘게 앞이면 "앞차"가 아니다
+    const gap = da * R - (car.spec.length + o.spec.length) * 0.5;
+    if (gap < -0.5) continue;
+    if (gap < bestGap) {
+      bestGap = gap;
+      best = o;
+    }
+  }
+  return best ? { car: best, gap: bestGap } : null;
 }
 
 /**
@@ -172,7 +226,12 @@ export function findLeader(ctx: SenseContext, car: Car): Car | null {
  * 중요: 빨간불에 정지선에 서 있는 차는 위협이 아니다.
  * 이걸 위협으로 세면 사방이 서로 양보하다가 교차로 전체가 얼어붙는다.
  */
-export function isContesting(ctx: SenseContext, o: Car, zone: ConflictSpan): boolean {
+export function isContesting(
+  ctx: SenseContext,
+  o: Car,
+  zone: ConflictSpan,
+  self?: Car,
+): boolean {
   if (o.done) return false;
   if (o.s > zone.otherS2) return false; // 이미 빠져나감
   const dOther = zone.otherS1 - o.s;
@@ -180,8 +239,23 @@ export function isContesting(ctx: SenseContext, o: Car, zone: ConflictSpan): boo
   // 구간을 막고 있는 파손 차량
   if (o.crashed) return dOther < 2;
   const otherLane = ctx.lanes[o.laneId];
+  const otherCommitted = o.s > otherLane.boxS - 0.5;
+
+  /* 교차로(로터리에서는 링) 안에 있는 쪽이 우선이다.
+   * 내가 이미 들어와 있는데 바깥에서 다가오는 차에 양보하면
+   * 교차로 한가운데서 멈춰 서서 오히려 사고를 만든다.
+   * 로터리의 "원 안 차량 우선" 규칙이 이 한 줄로 성립한다. */
+  if (self) {
+    const selfLane = ctx.lanes[self.laneId];
+    const selfCommitted = self.s > selfLane.boxS - 0.5;
+    if (selfCommitted && !otherCommitted) return false;
+    /* 로터리: 둘 다 링 안이라면 이건 "교차"가 아니라 "합류"다.
+     * 양보로 풀면 서로 멈춰서 링 전체가 얼어붙는다 — 차량 추종(findRingLeader)이 맡는다. */
+    if (ctx.ringRadius > 0 && selfCommitted && otherCommitted) return false;
+  }
+
   // 이미 교차로에 진입해 버린 차 (신호와 무관하게 통행권을 가진다)
-  if (o.s > otherLane.boxS - 0.5) return true;
+  if (otherCommitted) return true;
   // 아직 진입로에 있다면, 실제로 달려오고 있을 때만 위협
   if (o.v < 1.0) return false;
   // 상대가 빨간불이면 "설 것"이라고 믿는다.
@@ -200,6 +274,10 @@ export function isContesting(ctx: SenseContext, o: Car, zone: ConflictSpan): boo
  * 기하학적으로 반드시 부딪힌다 — 정지선에서 기다려야 한다.
  */
 function siblingOccupiesBox(ctx: SenseContext, car: Car): boolean {
+  // 로터리에서는 같은 진입로 차량도 링을 한참 함께 돈다.
+  // 여기서 막으면 "내 쪽 차가 링 어딘가에 있으면 영영 못 들어감"이 되어 교착한다.
+  // 링 위 추종(findRingLeader)이 이미 처리하므로 이 규칙은 십자로 전용이다.
+  if (ctx.ringRadius > 0) return false;
   const lane = ctx.lanes[car.laneId];
   const siblings = ctx.groupLanes.get(lane.approachKey);
   if (!siblings || siblings.length < 2) return false;
@@ -235,27 +313,33 @@ export function conflictThreat(ctx: SenseContext, car: Car): number {
     if (dMe >= best) continue;
     const others = ctx.carsByLane[zone.other];
     for (let i = 0; i < others.length; i++) {
-      if (isContesting(ctx, others[i], zone)) {
+      if (isContesting(ctx, others[i], zone, car)) {
         best = dMe;
         break;
       }
     }
+  }
+  /* 로터리: 링 밖에서 기다릴 때는 zone 접점(링 위)이 아니라 양보선까지만 간다.
+   * 접점까지 기어가면 대기 중에 이미 순환 차선을 물고 서게 된다. */
+  if (ctx.ringRadius > 0 && best < SENSE_RANGE) {
+    const lane = ctx.lanes[car.laneId];
+    if (car.s < lane.boxS) best = Math.min(best, Math.max(0, lane.stopS - car.s));
   }
   return Math.min(best, SENSE_RANGE);
 }
 
 export function senseInputs(ctx: SenseContext, car: Car, tier: DriverTier, rng: RNG): Float64Array {
   const lane = ctx.lanes[car.laneId];
-  const leader = findLeader(ctx, car);
+  const lead = findLeaderInfo(ctx, car);
 
   // 1) 자기 속도
   inputBuf[0] = Math.min(1, car.v / REF_VMAX);
 
   // 2) 앞차까지 거리, 3) 상대속도
-  if (leader) {
-    const gap = Math.max(0, leader.s - leader.spec.length / 2 - (car.s + car.spec.length / 2));
+  if (lead) {
+    const leader = lead.car;
     // 꼬리물기: 실제보다 여유가 있다고 지각한다 → 바짝 붙는다
-    inputBuf[1] = Math.min(1, (gap / SENSE_RANGE) * (1 + tier.tailgate * 1.7));
+    inputBuf[1] = Math.min(1, (lead.gap / SENSE_RANGE) * (1 + tier.tailgate * 1.7));
     inputBuf[2] = 0.5 + 0.5 * Math.max(-1, Math.min(1, (leader.v - car.v) / REF_VMAX));
   } else {
     inputBuf[1] = 1;

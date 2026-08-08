@@ -1,13 +1,17 @@
 /**
- * 메인 플레이 씬.
- * 조작은 전부 "탭" 하나로 수렴한다 — 교차로 탭 = 신호 전환, 사고차 탭 = 즉시 견인.
+ * 메인 플레이 씬 (v2 "관전과 수확").
+ *
+ * 플레이어는 신호수가 아니라 **견인차 회사 사장**이다.
+ * 신호는 처음부터 자동이고 만질 수 없다. 탭으로 하는 일은 수확뿐:
+ * 사고차를 주워 폐차 수익을 챙기고, 떨어진 보너스 코인을 줍는다.
  */
-import { Container, Graphics } from 'pixi.js';
+import { Container, Graphics, Sprite } from 'pixi.js';
 import { RNG } from '../../core/rng';
 import type { StageDef } from '../../data/stages';
 import { STAGES } from '../../data/stages';
 import { TIERS } from '../../sim/driver';
 import { getIntersection, World } from '../../sim/world';
+import { tex } from '../assets';
 import { genomeForLevel } from '../checkpoints';
 import { crashLine, nearMissLine } from '../drivernames';
 import { Economy } from '../economy';
@@ -21,7 +25,6 @@ import {
   sfxHorn,
   sfxLevelUp,
   sfxNearMiss,
-  sfxTap,
   sfxTow,
 } from '../sound';
 import { vibrate } from '../haptics';
@@ -29,12 +32,13 @@ import { HUD } from '../ui/HUD';
 import { UpgradeBar } from '../ui/UpgradeBar';
 import { label, UI } from '../ui/widgets';
 import {
-  towTime,
+  autoTowTime,
   trafficMult,
   UPGRADE_BY_ID,
   type UpgradeId,
   type UpgradeLevels,
 } from '../upgrades';
+import { BONUS_COIN_EVERY, BONUS_COIN_LIFE } from '../economy';
 
 export interface GameSceneHooks {
   onStageClear(stage: StageDef): void;
@@ -47,9 +51,17 @@ export interface GameSceneHooks {
 const WORLD_TOP = UI.hudH + 20;
 const WORLD_BOTTOM = UI.H - UI.barH - 20;
 
-/* ---- A4 juice 튜닝 (플레이 피드백 ①: 사고 화면흔들림 과함) ----
- * 슬로모·줌은 그대로 둔다 (시선을 사고 지점에 모아주는 역할).
- * 흔들림만 "쿵" 정도로 낮춘다. */
+/** R5 — 도로에 떨어져 8초 뒤 사라지는 보너스 코인 */
+interface BonusCoin {
+  wx: number;
+  wy: number;
+  life: number;
+  node: Container;
+}
+
+/* ---- juice 튜닝 ----
+ * 사고가 잦아진 v2 에서는 매 사고마다 연출을 걸면 스트레스가 된다 (R3).
+ * 미세 셰이크만 남기고, 슬로모는 5중 이상 잭팟에만. */
 const SHAKE_CRASH = 5;
 const SHAKE_CHAIN = 9;
 const CRASH_FLASH_TIME = 0.1;
@@ -70,17 +82,18 @@ export class GameScene extends Container {
   private crashFlash = new Graphics();
   private crashFlashT = 0;
 
-  /* 슬로모·줌 (재미설계 A1/A2) — 사고와 니어미스를 "구경거리"로 만든다 */
+  /** 슬로모 — R3 이후로는 5중 이상 연쇄추돌(잭팟)에만 걸린다 */
   private slowmoT = 0;
   private slowmoScale = 1;
-  private zoomT = 0;
-  private zoomDur = 0;
-  private zoomFocus = { x: UI.W / 2, y: (WORLD_TOP + WORLD_BOTTOM) / 2 };
-  private zoomAmount = 0;
 
   /* B2 명예 주행 — 몽타주 직후 수입 ×2 + 헤드라이트 반짝임 */
   private honorT = 0;
   private honorBanner: Container | null = null;
+
+  /* R5 보너스 코인 */
+  private bonusCoins: BonusCoin[] = [];
+  private coinLayer = new Container();
+  private nextCoinAt = 0;
 
   private fxRng = new RNG(0xc0ffee);
 
@@ -97,10 +110,10 @@ export class GameScene extends Container {
       seed: (Date.now() & 0xffff) + stage.id * 977,
       tier: TIERS[levels.school],
       genomes: genomeFor(levels.school),
-      spawnMult: trafficMult(levels.traffic),
+      spawnMult: trafficMult(levels.signalIQ),
       unlockLevel: Math.max(stage.minUnlock, levels.vehicles),
-      towTime: towTime(levels.tow),
-      autoLevel: levels.autoSignal,
+      towTime: autoTowTime(levels.towTruck),
+      signalIQ: levels.signalIQ,
       maxCars: 48,
       // 첫 무대·최저 세대에서만 — GEN 1000 운전자가 갑자기 신호를 씹으면 안 된다
       chaosInsurance: stage.id === 1 && levels.school === 0,
@@ -124,6 +137,7 @@ export class GameScene extends Container {
     });
     this.addChild(tapZone);
 
+    this.addChild(this.coinLayer);
     this.addChild(this.fx);
 
     this.crashFlash.rect(0, 0, UI.W, UI.H).fill({ color: 0xff5252, alpha: 1 });
@@ -139,6 +153,10 @@ export class GameScene extends Container {
     this.bar.y = UI.H - UI.barH;
     this.bar.onBuy = (id) => this.buy(id);
     this.addChild(this.bar);
+
+    // 통과 누적은 씬을 넘어 이어지므로, 다음 코인 기준점도 현재값에서 시작해야 한다.
+    // (0 으로 두면 몽타주·무대 전환 직후 밀린 코인이 한꺼번에 쏟아진다)
+    this.nextCoinAt = eco.totalPassed + BONUS_COIN_EVERY;
 
     this.fx.coinTarget = this.hud.coinTarget;
     this.layoutWorld();
@@ -160,32 +178,43 @@ export class GameScene extends Container {
 
   /* ------------------ 입력 ------------------ */
 
+  /**
+   * 탭 = 수확 (08 문서 R1·R5).
+   * 신호는 자동이라 만질 수 없다. 탭으로 하는 일은 두 가지뿐:
+   *   ① 사고차 견인 (폐차 수익, 즉시 + 전액)
+   *   ② 떨어진 보너스 코인 줍기
+   */
   private onTap(localX: number, localY: number): void {
-    // 사고 차량을 정확히 노렸으면 즉시 견인
-    const hit = this.view.pickCrashed(this.world, localX, localY, 64);
-    if (hit) {
-      const fee = this.eco.onForceTow();
-      this.world.forceTow(hit);
-      sfxTow();
-      vibrate(12);
-      const p = this.view.carToParent(hit, this.world);
-      this.fx.floatText(p.x, p.y, `-₩${fee.toLocaleString('ko-KR')}`, 0xff8a80, 30);
+    // 보너스 코인이 더 작으니 먼저 판정한다
+    const coin = this.pickBonusCoin(localX, localY);
+    if (coin) {
+      const amount = this.eco.onBonusCoin();
+      const p = this.view.worldToParent(coin.wx, coin.wy);
+      this.fx.coinBurst(p.x, p.y, 6, `+₩${amount.toLocaleString('ko-KR')}`);
+      sfxCoin(4);
+      vibrate(10);
+      this.hideHint();
       this.hooks.onDirty();
       return;
     }
 
-    if (this.levels.autoSignal >= 1) {
-      // 자동화 상태에서도 수동 개입은 허용 (조바심 해소)
-      if (this.world.tapSignal()) sfxTap();
-      return;
-    }
-    if (this.world.tapSignal()) {
-      sfxTap();
+    const hit = this.view.pickCrashed(this.world, localX, localY, 72);
+    if (hit) {
+      const chain = hit.crashChain;
+      const p = this.view.carToParent(hit, this.world);
+      this.world.forceTow(hit);
+      const amount = this.eco.onTow(chain, true);
+      sfxTow();
+      vibrate(chain >= 5 ? [20, 40, 40] : 14);
+      this.fx.coinBurst(p.x, p.y, chain >= 5 ? 10 : 5, `+₩${amount.toLocaleString('ko-KR')}`);
+      if (chain >= 5) this.fx.floatText(p.x, p.y - 70, '잭팟!! ×3', UI.gold, 52);
+      else if (chain >= 3) this.fx.floatText(p.x, p.y - 62, '연쇄 ×1.5', UI.gold, 38);
       this.tapCount++;
       if (this.tapCount >= 2) this.hideHint();
-    } else {
-      sfxHorn();
+      this.hooks.onDirty();
+      return;
     }
+    sfxHorn();
   }
 
   private buy(id: UpgradeId): void {
@@ -212,10 +241,10 @@ export class GameScene extends Container {
 
   /** 업그레이드 레벨 → 월드 파라미터 반영 */
   applyUpgrades(): void {
-    this.world.spawnMult = trafficMult(this.levels.traffic);
+    this.world.spawnMult = trafficMult(this.levels.signalIQ);
     this.world.unlockLevel = Math.max(this.stage.minUnlock, this.levels.vehicles);
-    this.world.towTime = towTime(this.levels.tow);
-    this.world.autoLevel = this.levels.autoSignal;
+    this.world.towTime = autoTowTime(this.levels.towTruck);
+    this.world.signalIQ = this.levels.signalIQ;
     this.world.tier = TIERS[this.levels.school];
     this.world.genomes = genomeFor(this.levels.school);
   }
@@ -264,22 +293,21 @@ export class GameScene extends Container {
         this.eco.onNearMiss();
         this.fx.floatText(p.x, p.y - 40, nearMissLine(this.fxRng), 0xffd740, 56);
         this.fx.floatText(p.x, p.y + 34, '통행료 ×3', 0x69f0ae, 30);
+        // R3: 니어미스는 텍스트 + 스파크만. 슬로모·줌·셰이크 전부 제거.
         this.fx.spark(p.x, p.y);
-        // A4: 니어미스는 흔들지 않는다 — 스파크 + 슬로모로만 알린다
-        this.slowmo(0.22, 0.35);
-        this.zoomTo(p.x, p.y, 0.1, 0.45);
         sfxNearMiss();
         vibrate(18);
       } else if (e.type === 'crash') {
-        // A2 — 사고는 손해가 아니라 구경거리. 슬로모 + 줌 + 코믹 텍스트.
+        // R2 — 사고는 지출이 아니다. 여기서는 콤보만 끊기고, 돈은 견인할 때 들어온다.
         const p = this.view.worldToParent(e.x, e.y);
-        const fee = this.eco.onCrash(e.chain);
+        this.eco.onCrash(e.chain);
         this.fx.boom(p.x, p.y);
         this.fx.smoke(p.x, p.y, 7);
+        // R3: 사고가 잦아졌으므로 매번 슬로모·줌을 걸면 스트레스가 된다.
+        // 미세 셰이크만 유지하고, 5중 이상 잭팟 순간에만 슬로모를 준다.
         this.shaker.add(e.chain >= 3 ? SHAKE_CHAIN : SHAKE_CRASH);
         this.crashFlashT = CRASH_FLASH_TIME;
-        this.slowmo(0.32, 0.28);
-        this.zoomTo(p.x, p.y, e.chain >= 3 ? 0.18 : 0.12, 0.7);
+        if (e.chain >= 5) this.slowmo(0.3, 0.32);
         sfxCrash(e.chain);
         sfxHorn();
         vibrate(e.chain >= 3 ? [30, 40, 60] : 28);
@@ -290,33 +318,106 @@ export class GameScene extends Container {
           0xff5252,
           e.chain >= 3 ? 54 : 60,
         );
-        this.fx.floatText(p.x, p.y + 40, `-₩${fee.toLocaleString('ko-KR')}`, 0xff8a80, 28);
+        this.fx.floatText(p.x, p.y + 42, '탭해서 견인!', UI.gold, 30);
         this.hooks.onDirty();
       } else if (e.type === 'tow' && !e.forced) {
+        // 방치하면 자동 견인 — 느리고 수익은 절반. "내가 주우면 더 받는다"
         const p = this.view.worldToParent(e.x, e.y);
+        const amount = this.eco.onTow(e.chain, false);
         this.fx.smoke(p.x, p.y, 2);
+        this.fx.coinBurst(p.x, p.y, 2, `+₩${amount.toLocaleString('ko-KR')}`);
       }
+    }
+    // R5: 통과 대수가 기준을 넘을 때마다 보너스 코인을 떨군다
+    while (this.eco.totalPassed >= this.nextCoinAt) {
+      this.nextCoinAt += BONUS_COIN_EVERY;
+      this.dropBonusCoin();
+    }
+  }
+
+  /* ------------------ R5 보너스 코인 ------------------ */
+
+  /** 도로 위 아무 데나 떨어져서 8초 뒤 사라진다. 탭해서 줍는 손맛. */
+  private dropBonusCoin(): void {
+    const hw = this.world.intersection.halfW;
+    const reach = this.world.intersection.extent * 0.62;
+    const rng = this.fxRng;
+    // 도로 위(십자/원형 어디든 "차가 다니는 곳" 근처)에 떨군다
+    const onVertical = rng.bool();
+    const wx = onVertical ? rng.range(-hw, hw) : rng.range(-reach, reach);
+    const wy = onVertical ? rng.range(-reach, reach) : rng.range(-hw, hw);
+
+    const node = new Container();
+    const t = tex('icon_coin');
+    if (t) {
+      const sp = new Sprite(t);
+      sp.anchor.set(0.5);
+      sp.width = 74;
+      sp.height = 74;
+      node.addChild(sp);
+    } else {
+      const g = new Graphics();
+      g.circle(0, 0, 34).fill(UI.gold);
+      g.circle(0, 0, 34).stroke({ width: 6, color: 0xc79a12 });
+      node.addChild(g);
+    }
+    const p = this.view.worldToParent(wx, wy);
+    node.x = p.x;
+    node.y = p.y;
+    this.coinLayer.addChild(node);
+    this.bonusCoins.push({ wx, wy, life: BONUS_COIN_LIFE, node });
+    sfxCoin(2);
+  }
+
+  private pickBonusCoin(localX: number, localY: number): BonusCoin | null {
+    const p = this.view.screenToWorld(localX, localY);
+    const r = 90 / this.view.scalePxPerM; // 넉넉한 판정 (모바일 손가락)
+    let best: BonusCoin | null = null;
+    let bestD = r * r;
+    for (const c of this.bonusCoins) {
+      const d = (c.wx - p.x) ** 2 + (c.wy - p.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    if (best) this.removeCoin(best);
+    return best;
+  }
+
+  private removeCoin(c: BonusCoin): void {
+    const i = this.bonusCoins.indexOf(c);
+    if (i >= 0) this.bonusCoins.splice(i, 1);
+    c.node.removeFromParent();
+    c.node.destroy({ children: true });
+  }
+
+  private updateBonusCoins(dt: number): void {
+    for (let i = this.bonusCoins.length - 1; i >= 0; i--) {
+      const c = this.bonusCoins[i];
+      c.life -= dt;
+      if (c.life <= 0) {
+        this.removeCoin(c);
+        continue;
+      }
+      const p = this.view.worldToParent(c.wx, c.wy);
+      const bob = Math.sin(c.life * 7) * 5;
+      c.node.x = p.x;
+      c.node.y = p.y + bob;
+      // 사라지기 직전 깜빡임으로 조바심을 준다
+      c.node.alpha = c.life < 2 ? 0.45 + 0.55 * Math.abs(Math.sin(c.life * 9)) : 1;
+      c.node.scale.set(1 + Math.sin(c.life * 5) * 0.06);
     }
   }
 
   update(dt: number): void {
     this.view.sync(this.world);
     this.fx.update(dt);
+    this.updateBonusCoins(dt);
     const s = this.shaker.update(dt);
 
-    // 줌 인 — 사고·니어미스 순간에 살짝 당겼다가 부드럽게 복귀
-    let zs = 1;
-    if (this.zoomT > 0) {
-      this.zoomT -= dt;
-      const k = Math.max(0, this.zoomT / this.zoomDur);
-      const ease = k < 0.25 ? k / 0.25 : 1 - (k - 0.25) / 0.75;
-      zs = 1 + this.zoomAmount * Math.max(0, Math.min(1, ease));
-    }
-    this.worldWrap.scale.set(zs);
-    const fx = this.zoomFocus.x;
-    const fy = this.zoomFocus.y;
-    this.worldWrap.x = s.x + fx - fx * zs;
-    this.worldWrap.y = s.y + fy - fy * zs;
+    this.worldWrap.x = s.x;
+    this.worldWrap.y = s.y;
 
     if (this.honorBanner) {
       this.honorBanner.alpha = Math.min(1, this.honorT * 2);
@@ -355,14 +456,6 @@ export class GameScene extends Container {
     this.slowmoScale = Math.min(this.slowmoScale, scale);
   }
 
-  private zoomTo(x: number, y: number, amount: number, seconds: number): void {
-    this.zoomFocus.x = x;
-    this.zoomFocus.y = y;
-    this.zoomAmount = Math.max(this.zoomAmount * 0.5, amount);
-    this.zoomDur = seconds;
-    this.zoomT = seconds;
-  }
-
   /**
    * 재미설계 B2 — 몽타주 직후 10초 "명예 주행".
    * 새 세대가 진짜 달라졌다는 걸 유저가 의심할 틈 없이 확정시킨다.
@@ -395,6 +488,28 @@ export class GameScene extends Container {
     }
   }
 
+  /** 개발용 — 화면의 사고차·코인을 전부 탭한 것과 같은 효과 (수확 실측용) */
+  debugHarvest(): number {
+    let n = 0;
+    for (const c of [...this.bonusCoins]) {
+      const p = this.view.worldToParent(c.wx, c.wy);
+      this.onTap(...this.parentToLocal(p));
+      n++;
+    }
+    for (const car of [...this.world.cars]) {
+      if (!car.crashed || car.done) continue;
+      const p = this.view.carToParent(car, this.world);
+      this.onTap(...this.parentToLocal(p));
+      n++;
+    }
+    return n;
+  }
+
+  /** worldWrap 로컬 좌표로 환산 (탭 이벤트와 같은 좌표계) */
+  private parentToLocal(p: { x: number; y: number }): [number, number] {
+    return [p.x - this.worldWrap.x, p.y - this.worldWrap.y];
+  }
+
   /** 개발용 — 콘솔에서 업그레이드 구매 */
   debugBuy(id: string): void {
     this.buy(id as UpgradeId);
@@ -403,12 +518,13 @@ export class GameScene extends Container {
   /* ------------------ 튜토리얼 힌트 ------------------ */
 
   private showHint(): void {
-    if (this.levels.autoSignal > 0) return;
+    if (this.eco.totalPassed > 30) return; // 이미 굴려본 플레이어에겐 안 띄운다
     const c = new Container();
     const t = label('👆', 96);
     t.anchor.set(0.5);
     c.addChild(t);
-    const cap = label('탭해서 신호 바꾸기', 34, UI.text, '900', 'center');
+    // R1·R5: 신호는 자동. 탭은 "떨어진 걸 줍는" 손맛이다.
+    const cap = label('사고차·코인을 탭해서 수확', 34, UI.text, '900', 'center');
     cap.anchor.set(0.5, 0);
     cap.y = 54;
     c.addChild(cap);

@@ -19,7 +19,7 @@ import {
   CLEAN_TIER,
   conflictThreat,
   driveDecision,
-  findLeader,
+  findLeaderInfo,
   isContesting,
   SENSE_RANGE,
   type DriverTier,
@@ -40,7 +40,7 @@ import { Spawner } from './spawner';
 export type SimEvent =
   | { type: 'pass'; car: Car; x: number; y: number; nearMissed: boolean }
   | { type: 'crash'; a: Car; b: Car; x: number; y: number; chain: number }
-  | { type: 'tow'; car: Car; x: number; y: number; forced: boolean }
+  | { type: 'tow'; car: Car; x: number; y: number; forced: boolean; chain: number }
   | { type: 'nearmiss'; a: Car; b: Car; x: number; y: number }
   | { type: 'spawn'; car: Car };
 
@@ -55,8 +55,8 @@ export interface WorldOptions {
   unlockLevel?: number;
   /** 사고 견인 시간 (초) */
   towTime?: number;
-  /** 신호 자동화 레벨 (0=수동) */
-  autoLevel?: number;
+  /** 신호기 지능 레벨 (R1 — 신호는 항상 자동) */
+  signalIQ?: number;
   /** 동시 존재 차량 상한 */
   maxCars?: number;
   /**
@@ -103,6 +103,7 @@ export class World implements SenseContext {
   readonly intersection: Intersection;
   readonly lanes: Lane[];
   readonly conflicts: ConflictSpan[][];
+  readonly ringRadius: number;
   readonly groupLanes: Map<string, number[]>;
   readonly phases: PhaseDef[];
   readonly signals: Signals;
@@ -118,7 +119,7 @@ export class World implements SenseContext {
   spawnMult: number;
   unlockLevel: number;
   towTime: number;
-  autoLevel: number;
+  signalIQ: number;
   maxCars: number;
   chaosInsurance: boolean;
 
@@ -146,6 +147,7 @@ export class World implements SenseContext {
     this.intersection = getIntersection(opts.stage);
     this.lanes = this.intersection.lanes;
     this.conflicts = this.intersection.conflicts;
+    this.ringRadius = this.intersection.ringRadius;
     this.groupLanes = this.intersection.groups;
     this.phases = opts.stage.phases;
     this.signals = new Signals(this.phases, buildPhaseMasks(this.lanes, this.phases));
@@ -155,7 +157,8 @@ export class World implements SenseContext {
     this.spawnMult = opts.spawnMult ?? 1;
     this.unlockLevel = opts.unlockLevel ?? opts.stage.minUnlock;
     this.towTime = opts.towTime ?? 8;
-    this.autoLevel = opts.autoLevel ?? 0;
+    this.signalIQ = opts.signalIQ ?? 0;
+    this.signals.noSignals = opts.stage.noSignals === true;
     this.maxCars = opts.maxCars ?? 48;
     this.chaosInsurance = opts.chaosInsurance ?? false;
     this.carsByLane = this.lanes.map(() => []);
@@ -210,7 +213,7 @@ export class World implements SenseContext {
     car.towTimer = 0;
     const p = poseAt(this.lanes[car.laneId], car.s);
     car.done = true;
-    this.events.push({ type: 'tow', car, x: p.x, y: p.y, forced: true });
+    this.events.push({ type: 'tow', car, x: p.x, y: p.y, forced: true, chain: car.crashChain });
     return true;
   }
 
@@ -237,11 +240,11 @@ export class World implements SenseContext {
   tick(dt: number): void {
     this.time += dt;
 
-    // --- 신호 ---
+    // --- 신호 (R1: 항상 자동) ---
     this.signals.update(dt);
-    if (this.autoLevel > 0) {
+    if (!this.signals.noSignals) {
       this.computeQueues();
-      this.signals.auto(this.autoLevel, this.queueByPhase);
+      this.signals.auto(this.signalIQ, this.queueByPhase, () => this.rng.next());
     }
     if (this.signals.epoch !== this.lastSignalEpoch) {
       this.lastSignalEpoch = this.signals.epoch;
@@ -265,7 +268,14 @@ export class World implements SenseContext {
         if (car.towTimer <= 0) {
           const p = poseAt(lane, car.s);
           car.done = true;
-          this.events.push({ type: 'tow', car, x: p.x, y: p.y, forced: false });
+          this.events.push({
+            type: 'tow',
+            car,
+            x: p.x,
+            y: p.y,
+            forced: false,
+            chain: car.crashChain,
+          });
         }
         continue;
       }
@@ -301,11 +311,8 @@ export class World implements SenseContext {
         car.stoppedFor += dt;
         car.greenIdle += dt;
         if (car.stoppedFor > 3.2) {
-          const leader = findLeader(this, car);
-          const gap = leader
-            ? leader.s - leader.spec.length / 2 - (car.s + car.spec.length / 2)
-            : Infinity;
-          if (gap > 6) {
+          const lead = findLeaderInfo(this, car);
+          if ((lead?.gap ?? Infinity) > 6) {
             car.forceGo = 1.8;
             car.stoppedFor = 0;
             this.stats.greenStalls++;
@@ -359,6 +366,14 @@ export class World implements SenseContext {
       if ((p.x - pair.x) ** 2 + (p.y - pair.y) ** 2 < 14 * 14) chain++;
     }
     if (wasChain) this.stats.chainCrashes++;
+    // R2: 견인 수익은 연쇄 규모에 비례한다 → 사고 시점의 규모를 차에 새겨 둔다
+    for (const c of this.cars) {
+      if (!c.crashed || c.done) continue;
+      const p = poseAt(this.lanes[c.laneId], c.s);
+      if ((p.x - pair.x) ** 2 + (p.y - pair.y) ** 2 < 14 * 14) {
+        c.crashChain = Math.max(c.crashChain, chain);
+      }
+    }
     this.events.push({ type: 'crash', a, b, x: pair.x, y: pair.y, chain });
   }
 
@@ -450,12 +465,11 @@ function fallbackDrive(w: World, car: Car): number {
 
   let target = car.spec.vmax;
 
-  const leader = findLeader(w, car);
-  if (leader) {
-    const gap = leader.s - leader.spec.length / 2 - (car.s + car.spec.length / 2);
+  const lead = findLeaderInfo(w, car);
+  if (lead) {
     // "앞차가 지금 세게 밟아도 내가 뒤에 설 수 있는가" 속도.
     // gap == MIN_FOLLOW_GAP 에서 정확히 앞차 속도가 되므로 정지 시 간격이 유지된다.
-    const v2 = leader.v * leader.v + 2 * COMFORT_BRAKE * (gap - MIN_FOLLOW_GAP);
+    const v2 = lead.car.v * lead.car.v + 2 * COMFORT_BRAKE * (lead.gap - MIN_FOLLOW_GAP);
     target = Math.min(target, Math.sqrt(Math.max(0, v2)));
   }
 
@@ -474,7 +488,7 @@ function fallbackDrive(w: World, car: Car): number {
       if (car.s > z.myS1 - 0.5) continue; // 이미 진입했으면 그냥 빠져나간다
       let contested = false;
       for (const o of w.carsByLane[z.other]) {
-        if (isContesting(w, o, z)) {
+        if (isContesting(w, o, z, car)) {
           contested = true;
           break;
         }

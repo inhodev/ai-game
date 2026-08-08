@@ -43,7 +43,7 @@ export function runEpisode(genome: Genome, seed: number, cfg: EpisodeConfig): Ep
     spawnMult: cfg.spawnMult,
     unlockLevel: 0, // 훈련은 세단만
     towTime: 8,
-    autoLevel: cfg.autoLevel,
+    signalIQ: cfg.autoLevel,
     maxCars: 40,
   });
 
