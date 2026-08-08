@@ -146,7 +146,143 @@ export class WorldView extends Container {
     return this.stage.intersection.arms ?? DIRS;
   }
 
+  /** 링 반지름 (로터리가 아니면 0) */
+  private get ringR(): number {
+    return this.it.ringRadius;
+  }
+
+  /** 방향 d 를 따라 뻗는 도로 조각을 다각형으로 (from~to 는 중심으로부터의 반경) */
+  private armPoly(
+    g: Graphics,
+    d: { x: number; y: number },
+    half: number,
+    from: number,
+    to: number,
+  ): void {
+    const r = { x: d.y, y: -d.x };
+    const pt = (rad: number, lat: number) => ({
+      x: -d.x * rad + r.x * lat,
+      y: -d.y * rad + r.y * lat,
+    });
+    const a = pt(from, half);
+    const b = pt(to, half);
+    const c = pt(to, -half);
+    const e = pt(from, -half);
+    g.moveTo(a.x, WorldView.wy(a.y))
+      .lineTo(b.x, WorldView.wy(b.y))
+      .lineTo(c.x, WorldView.wy(c.y))
+      .lineTo(e.x, WorldView.wy(e.y))
+      .closePath();
+  }
+
+  /**
+   * 회전교차로 렌더 (QA 최종 리포트 블로커).
+   * 십자 로직은 링에 전혀 맞지 않아 통째로 분기한다.
+   */
+  private drawRoundaboutRoad(): void {
+    const { theme, intersection: spec } = this.stage;
+    const g = this.roadGfx;
+    const R = this.ringR;
+    const w = spec.laneWidth;
+    const far = this.far;
+    const sw = this.sidewalkW;
+    const outer = R + w; // 링 도로 바깥 반지름
+    const inner = R - w; // 링 도로 안 반지름 (= 중앙 섬 받침)
+
+    // 1) 인도 — 링과 진입로보다 한 겹 크게
+    g.circle(0, 0, outer + sw).fill(theme.sidewalk);
+    for (const dir of DIRS) this.armPoly(g, TRAVEL[dir], w + sw, 0, far);
+    g.fill(theme.sidewalk);
+
+    // 2) 아스팔트 — 진입로 4방향 + 링 도넛
+    for (const dir of DIRS) this.armPoly(g, TRAVEL[dir], w, 0, far);
+    g.fill(theme.asphalt);
+    g.circle(0, 0, outer).fill(theme.asphalt);
+
+    // 3) 중앙 섬 받침 (링 안쪽을 인도 색으로 도려낸다)
+    g.circle(0, 0, inner).fill(theme.sidewalk);
+    g.circle(0, 0, inner).stroke({ width: 0.35, color: 0x000000, alpha: 0.25 });
+
+    // 4) 링 가장자리 + 연석 음영
+    g.circle(0, 0, outer).stroke({ width: 0.18, color: theme.line, alpha: 0.85 });
+    g.circle(0, 0, outer + sw).stroke({ width: 0.16, color: 0xffffff, alpha: 0.18 });
+
+    // 5) 링 중심선 (점선 원)
+    const dashCount = Math.round((Math.PI * 2 * R) / 3.2);
+    for (let i = 0; i < dashCount; i += 2) {
+      const a0 = (i / dashCount) * Math.PI * 2;
+      const a1 = ((i + 1) / dashCount) * Math.PI * 2;
+      g.moveTo(Math.cos(a0) * R, WorldView.wy(Math.sin(a0) * R));
+      g.lineTo(Math.cos(a1) * R, WorldView.wy(Math.sin(a1) * R));
+    }
+    g.stroke({ width: 0.14, color: theme.line, alpha: 0.6 });
+
+    for (const dir of DIRS) {
+      const d = TRAVEL[dir];
+      const r = { x: d.y, y: -d.x };
+      const at = (rad: number, lat: number) => ({
+        x: -d.x * rad + r.x * lat,
+        y: -d.y * rad + r.y * lat,
+      });
+
+      // 진입로 중앙선 (황색) — 링 바깥부터
+      for (const off of [-0.18, 0.18]) {
+        const a = at(outer + 0.5, off);
+        const b = at(far, off);
+        g.moveTo(a.x, WorldView.wy(a.y)).lineTo(b.x, WorldView.wy(b.y));
+      }
+      g.stroke({ width: 0.22, color: 0xffd740, alpha: 0.95 });
+
+      // 진입로 가장자리
+      for (const sgn of [-1, 1]) {
+        const a = at(outer + 0.5, sgn * w);
+        const b = at(far, sgn * w);
+        g.moveTo(a.x, WorldView.wy(a.y)).lineTo(b.x, WorldView.wy(b.y));
+      }
+      g.stroke({ width: 0.16, color: theme.line, alpha: 0.9 });
+
+      // 횡단보도 — 진입로 쪽만, 링 위에는 금지
+      const cw = outer + 3.2;
+      const stripes = 6;
+      for (let i = 0; i < stripes; i++) {
+        const u = -w + ((i + 0.15) / stripes) * w * 2;
+        const v = -w + ((i + 0.72) / stripes) * w * 2;
+        const q0 = at(cw - 0.9, u);
+        const q1 = at(cw - 0.9, v);
+        const q2 = at(cw + 0.9, v);
+        const q3 = at(cw + 0.9, u);
+        g.moveTo(q0.x, WorldView.wy(q0.y))
+          .lineTo(q1.x, WorldView.wy(q1.y))
+          .lineTo(q2.x, WorldView.wy(q2.y))
+          .lineTo(q3.x, WorldView.wy(q3.y))
+          .closePath();
+      }
+      g.fill({ color: theme.line, alpha: 0.5 });
+
+      // 양보선 + ▽ 양보 마크 (신호가 없으니 이게 규칙을 알려주는 유일한 표식)
+      const lane0 = this.it.byDir[dir][0];
+      const yieldRad = R + (lane0.boxS - lane0.stopS);
+      const a = at(yieldRad, 0.1);
+      const b = at(yieldRad, w);
+      g.moveTo(a.x, WorldView.wy(a.y)).lineTo(b.x, WorldView.wy(b.y));
+      g.stroke({ width: 0.4, color: theme.line, alpha: 0.9 });
+
+      const tri = at(yieldRad - 2.2, w * 0.5);
+      const t1 = at(yieldRad - 1.0, w * 0.5 - 1.1);
+      const t2 = at(yieldRad - 1.0, w * 0.5 + 1.1);
+      g.moveTo(t1.x, WorldView.wy(t1.y))
+        .lineTo(t2.x, WorldView.wy(t2.y))
+        .lineTo(tri.x, WorldView.wy(tri.y))
+        .closePath();
+      g.stroke({ width: 0.32, color: theme.line, alpha: 0.95 });
+    }
+  }
+
   private drawRoad(): void {
+    if (this.ringR > 0) {
+      this.drawRoundaboutRoad();
+      return;
+    }
     const { theme, intersection: spec } = this.stage;
     const g = this.roadGfx;
     const hw = this.it.halfW;
@@ -303,6 +439,10 @@ export class WorldView extends Container {
    * 그래서 도로 남쪽 건물은 접지점을 높이만큼 더 물려야 몸통이 도로를 덮지 않는다.
    */
   private drawProps25(): void {
+    if (this.ringR > 0) {
+      this.drawRoundaboutProps();
+      return;
+    }
     const rng = new RNG(this.stage.id * 9173 + 7);
     const hw = this.it.halfW;
     const edge = hw + this.sidewalkW; // 인도 바깥 라인
@@ -388,6 +528,103 @@ export class WorldView extends Container {
     const truck = PROP25_BY_NAME.foodtruck25;
     if (truck && tex(truck.name)) {
       this.placeProp(truck, -(edge + 4.5), -(edge + 5));
+    }
+  }
+
+  /**
+   * 로터리 소품 — 중앙 분수대 섬 + 공원톤 배치.
+   * 섬은 링 안쪽 원에 "가운데 맞춤"으로 놓는다. 접지선 기준으로 놓으면
+   * 스프라이트가 위로 자라면서 링 위쪽 도로를 덮어버린다.
+   */
+  private drawRoundaboutProps(): void {
+    const rng = new RNG(this.stage.id * 9173 + 7);
+    const R = this.ringR;
+    const w = this.stage.intersection.laneWidth;
+    const inner = R - w;
+    const edge = R + w + this.sidewalkW;
+    const limit = this.it.extent + 8;
+
+    // --- 중앙 섬 ---
+    const island = PROP25_BY_NAME.rotary_island;
+    if (island && tex(island.name)) {
+      const node = new Container();
+      const sp = new Sprite(tex(island.name)!);
+      sp.anchor.set(island.ax, 0.5); // 접지선이 아니라 가운데 맞춤
+      const size = inner * 2 * 0.9 * island.canvas;
+      sp.width = size;
+      sp.height = size;
+      if (this.stage.theme.propTint !== undefined) sp.tint = this.stage.theme.propTint;
+      node.addChild(sp);
+      node.zIndex = 0;
+      this.propsBack.addChild(node);
+    } else {
+      // 폴백: 잔디 원 + 분수 대야
+      const g = new Graphics();
+      g.circle(0, 0, inner * 0.86).fill(0x69b45a);
+      g.circle(0, 0, inner * 0.86).stroke({ width: 0.3, color: 0x2b2d42 });
+      g.circle(0, 0, inner * 0.4).fill(0x8fd3ff);
+      g.circle(0, 0, inner * 0.4).stroke({ width: 0.3, color: 0xc9cdd6 });
+      g.zIndex = 0;
+      this.propsBack.addChild(g);
+    }
+
+    // --- 링 바깥 코너: 공원톤 (나무·벤치·화단) ---
+    const pool = (names: string[]) =>
+      names.map((n) => PROP25_BY_NAME[n]).filter((d) => d && tex(d.name));
+    const park = pool(['tree25_big', 'tree25_small', 'park_bench', 'flowerbed', 'bush25']);
+    const street = pool(['lamp25', 'hydrant25']);
+    if (!park.length) return;
+
+    // 링을 빙 둘러 소품을 깐다 (진입로 4방향은 비워 둔다)
+    for (let i = 0; i < 28; i++) {
+      const a = (i / 28) * Math.PI * 2 + 0.11;
+      // 진입로 축(0·90·180·270도) 근처는 도로라 비운다
+      const nearArm = Math.min(
+        ...[0, Math.PI / 2, Math.PI, Math.PI * 1.5].map((t) =>
+          Math.abs(Math.atan2(Math.sin(a - t), Math.cos(a - t))),
+        ),
+      );
+      if (nearArm < 0.34) continue;
+      const def = park[rng.int(park.length)];
+      const rad = edge + 2.2 + rng.range(0, 5.5);
+      this.placeProp(def, Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+
+    // 진입로 변 가로등
+    if (street.length) {
+      for (const dir of DIRS) {
+        const d = TRAVEL[dir];
+        const r = { x: d.y, y: -d.x };
+        for (let k = 0; k < 3; k++) {
+          const rad = edge + 4 + k * 8.5;
+          if (rad > limit) break;
+          for (const side of [-1, 1]) {
+            const def = street[(k + (side > 0 ? 0 : 1)) % street.length];
+            this.placeProp(
+              def,
+              -d.x * rad + r.x * side * (w + this.sidewalkW * 0.55),
+              -d.y * rad + r.y * side * (w + this.sidewalkW * 0.55),
+            );
+          }
+        }
+      }
+    }
+
+    // 바깥쪽 채우기 — 화면 가장자리까지 휑하지 않게
+    for (let i = 0; i < 22; i++) {
+      const a = rng.range(0, Math.PI * 2);
+      const rad = edge + 12 + rng.range(0, limit - edge - 12);
+      const x = Math.cos(a) * rad;
+      const y = Math.sin(a) * rad;
+      // 도로 위에는 놓지 않는다
+      const onArm = DIRS.some((dir) => {
+        const d = TRAVEL[dir];
+        const along = -(x * d.x + y * d.y);
+        const lat = Math.abs(x * d.y - y * d.x);
+        return along > 0 && lat < w + this.sidewalkW + 1.5;
+      });
+      if (onArm) continue;
+      this.placeProp(park[rng.int(park.length)], x, y);
     }
   }
 
@@ -520,6 +757,8 @@ export class WorldView extends Container {
   private drawSignals(world: World): void {
     const g = this.signalGfx;
     g.clear();
+    // 신호가 없는 무대(로터리)에는 발광 바도 신호등 헤드도 그리지 않는다
+    if (this.stage.noSignals) return;
     const hw = this.it.halfW;
 
     for (const dir of this.arms) {

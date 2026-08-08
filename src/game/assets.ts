@@ -56,7 +56,16 @@ for (const u of [
   MANIFEST[u] = `ui/${u}.png`;
 }
 
-for (const f of ['fx_smoke', 'fx_boom', 'fx_spark', 'bg_montage', 'teaser_airport', 'logo_emblem']) {
+for (const f of [
+  'fx_smoke',
+  'fx_boom',
+  'fx_spark',
+  'bg_montage',
+  'teaser_airport',
+  'teaser_railroad',
+  'teaser_highway',
+  'logo_emblem',
+]) {
   MANIFEST[f] = `fx/${f}.png`;
 }
 
@@ -66,7 +75,13 @@ for (const f of ['fx_smoke', 'fx_boom', 'fx_spark', 'bg_montage', 'teaser_airpor
  * 초기 로드에 넣으면 "3초 내 플레이"(기술명세 §8-1)를 깎아먹는다.
  * 아직 안 받았으면 각 씬이 도형으로 폴백하므로 깨지지 않는다.
  */
-const DEFERRED = new Set(['bg_montage', 'teaser_airport', 'logo_emblem']);
+const DEFERRED = new Set([
+  'bg_montage',
+  'teaser_airport',
+  'teaser_railroad',
+  'teaser_highway',
+  'logo_emblem',
+]);
 
 const loaded = new Map<string, Texture>();
 let ready = false;

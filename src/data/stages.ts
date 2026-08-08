@@ -152,15 +152,7 @@ export const STAGES: StageDef[] = [
     dirWeights: { N: 1, S: 1, E: 1, W: 1 },
     turnWeights: { straight: 0.5, right: 0.28, left: 0.22 },
     goal: 8_000_000,
-    /**
-     * ⚠️ 아직 잠금.
-     * 링 합류(gap acceptance) 모델이 미완이라 **규칙기반 운전자조차 분당 5회** 사고를 낸다.
-     * 그 상태로 열면 사고가 "AI가 멍청해서"가 아니라 "모델이 부족해서" 나는 것이 되어
-     * 이 게임의 전제와 AI 활용 문서의 정직성이 함께 무너진다.
-     * 합류 모델을 마치면 이 플래그만 false 로 내리면 된다.
-     */
-    locked: true,
-    teaserAsset: 'teaser_airport',
+    locked: false,
     minUnlock: 3,
     theme: {
       ground: 0x74c46b,
@@ -194,7 +186,7 @@ export const STAGES: StageDef[] = [
     turnWeights: { straight: 0.6, right: 0.24, left: 0.16 },
     goal: 60_000_000,
     locked: true,
-    teaserAsset: 'teaser_airport',
+    teaserAsset: 'teaser_railroad',
     minUnlock: 4,
     theme: {
       ground: 0x36405a,
@@ -229,7 +221,7 @@ export const STAGES: StageDef[] = [
     turnWeights: { straight: 0.66, right: 0.2, left: 0.14 },
     goal: 400_000_000,
     locked: true,
-    teaserAsset: 'teaser_airport',
+    teaserAsset: 'teaser_highway',
     minUnlock: 5,
     theme: {
       ground: 0x2c3348,
